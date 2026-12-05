@@ -300,6 +300,16 @@ class Sidecar:
         Path(self.log_path).write_text("")
         return web.json_response({"cleared": True})
 
+    def live_snapshot(self):
+        """Current traffic for the assistant: totals, per-upstream health and the latest requests."""
+        rows = [f'{e["ts"]} {e["method"]} {e["path"]} -> {e.get("upstream") or "-"} {e["status"]} {e["outcome"]} {e.get("ms")}ms'
+                + (f' ({e["error"]})' if e.get("error") else "") for e in list(self.recent)[:60]]
+        ups = [f'{u.name}: {u.health()}, drained={u.drained}, breaker={u.breaker.state}, '
+               f'avg {u.view().get("avgLatencyMs")} ms, {u.view().get("requests")} requests' for u in self.upstreams]
+        return ("LIVE DATA from the running sidecar (use it to answer questions about current traffic):\n"
+                f"Totals: {json.dumps(self.stats)}\nUpstreams:\n" + "\n".join(ups)
+                + "\nLatest requests, newest first:\n" + ("\n".join(rows) or "none yet"))
+
     async def ask_view(self, request):
         """Proxy for the 'Ask Mini Envoy' assistant, so the API key stays on the server and never reaches the browser."""
         key = gemini_key()
@@ -310,9 +320,9 @@ class Sidecar:
         except Exception:
             return web.json_response({"error": "invalid JSON"}, status=400)
         payload = {"contents": body.get("contents", [])[-10:],
-                   "generationConfig": {"maxOutputTokens": 400, "temperature": 0.3}}
-        if body.get("system"):
-            payload["systemInstruction"] = {"parts": [{"text": str(body["system"])[:8000]}]}
+                   "generationConfig": {"maxOutputTokens": 2048, "temperature": 0.3}}
+        system = str(body.get("system", ""))[:8000] + "\n\n" + self.live_snapshot()
+        payload["systemInstruction"] = {"parts": [{"text": system}]}
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
         try:
             async with ClientSession(timeout=ClientTimeout(total=30)) as s:

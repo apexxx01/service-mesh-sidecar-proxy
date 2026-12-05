@@ -173,6 +173,8 @@ const OUT = {   // outcome -> [badge class, icon, label]; icon + text so status 
   timeout:['b-warn','⏱','Timed out'], blocked:['b-block','⛔','Blocked'], drained:['b-info','⏸','Drained'],
   short_circuit:['b-warn','⚡','Breaker open'], denied:['b-block','⛔','Denied'], no_route:['b-error','✖','No route']
 };
+// a 4xx is the service answering 'no', so it is forwarded fine but should not read as OK
+const outOf = e => (e.outcome === 'ok' && e.status >= 400) ? ['b-info', '↩', e.status === 404 ? 'Not found' : 'Client error'] : (OUT[e.outcome] || ['b-error', '✖', e.outcome]);
 const group = e => (e.outcome === 'upstream_5xx' || e.outcome === 'upstream_down') ? 'error' : e.outcome;
 let logs = [], current = [];
 
@@ -271,7 +273,7 @@ function render() {
   $('logTable').classList.toggle('d-none', current.length === 0);
   $('count').textContent = current.length;
   $('rows').innerHTML = current.map((e, i) => {
-    const [cls, icon, label] = OUT[e.outcome] || ['b-error', '✖', e.outcome];
+    const [cls, icon, label] = outOf(e);
     return `<tr role="button" tabindex="0" data-i="${i}">
       <td data-label="Time">${esc(e.ts)}</td><td data-label="Method">${esc(e.method)}</td>
       <td data-label="Path"><code>${esc(e.path)}</code></td><td data-label="Upstream">${esc(e.upstream ?? '—')}</td>
@@ -285,7 +287,7 @@ function render() {
   });
 }
 function showDetail(e) {
-  const [, icon, label] = OUT[e.outcome] || ['', '✖', e.outcome];
+  const [, icon, label] = outOf(e);
   $('detailBody').innerHTML = `<dl class="row mb-3">
     <dt class="col-4">Request</dt><dd class="col-8"><code>${esc(e.method)} ${esc(e.path)}</code></dd>
     <dt class="col-4">Result</dt><dd class="col-8">${icon} ${e.status} ${label}</dd>
@@ -335,7 +337,7 @@ refresh();
 </div>
 <script>
 (() => {
-  const SYS = `You are the assistant for "Mini Envoy", an educational service-mesh sidecar proxy built by Shridhar H Raikar (backend, tests) and J Nishanth Reddy (Expo phone app, wireframes, demo mode) for the Polaris OJT (project PST_AD_168, mentor Madhushri Tangali). Answer briefly and only from these facts; say so if something is not covered.
+  const SYS = `You are the assistant for "Mini Envoy", an educational service-mesh sidecar proxy built by Shridhar H Raikar (backend, tests) and J Nishanth Reddy (Expo phone app, wireframes, demo mode) for the Polaris OJT (project PST_AD_168, mentor Madhushri Tangali). Answer clearly in a few short sentences or bullets, using these facts and any LIVE DATA or page data given below; when asked about current traffic, analyse that data (counts, failures, slow or blocked requests, which upstream is unhealthy). Say so if something is not covered.
 Facts: Python 3 + asyncio + aiohttp sidecar on :8001 in front of mock services Payments (:9000, prefix "/") and Orders (:9001, prefix "/orders"); routing is longest-prefix match. Decision order per request: allowlist (only with the mTLS bonus) -> blocked path (/admin, /internal) returns 403 and is never forwarded -> no route 404 -> drained upstream returns 503 "drained" -> circuit breaker open returns 503 (bonus) -> forward with a 2000 ms timeout: 504 if too slow, 502 if unreachable. Every request is logged (time, method, path, upstream, status, outcome, latency) to a JSONL file that survives restarts; authorization and cookie headers are stripped from logs. Health is passive: 3 consecutive failures (5xx, timeout, unreachable; 4xx is not a failure) mark a service Down; after a 5 s cooldown one trial request is allowed (half-open); success makes it Healthy. Admin API under /__sidecar: health, stats, config, logs, logs.json, logs.csv, POST drain (bearer token required). Data structures: deque(maxlen=20) latency sliding window, deque(maxlen=500) recent log, dict counters, finite state machine breaker. aiohttp chosen over http.server because http.server handles one request at a time so a slow upstream would block everyone. Log view: Bootstrap 5, table on laptop, cards on phone, search, status filter, CSV export, demo mode with sample data when no sidecar is reachable (this GitHub Pages copy runs in demo mode because Pages is static). 29 automated checks in test_prd.py, all passing; 16 bonus checks for mTLS 1.3 and the circuit breaker. Limits: not real Envoy, no service discovery or load balancing, passive health only.`;
   const $ = id => document.getElementById(id), msgs = $('aiMsgs'), hist = [];
   const getKey = () => { try { return sessionStorage.getItem('aiKey') || ''; } catch { return ''; } };
@@ -364,7 +366,9 @@ Facts: Python 3 + asyncio + aiohttp sidecar on :8001 in front of mock services P
     const b = await viaBackend();
     if (b) { if (!b.startsWith('Sorry')) hist.push({ role: 'model', parts: [{ text: b }] }); else hist.pop(); return b; }
     let k = getKey(); if (!k) { setKey(); k = getKey(); } if (!k) { hist.pop(); return 'Set an API key with the 🔑 button first.'; }
-    const body = JSON.stringify({ systemInstruction: { parts: [{ text: SYS }] }, contents: hist.slice(-10), generationConfig: { maxOutputTokens: 400, temperature: 0.3 } });
+    const snap = (typeof logs !== 'undefined' && logs.length) ? '\n\nDATA SHOWN ON THIS PAGE' + (demo ? ' (demo sample data)' : '') + ', newest first:\n' +
+      logs.slice(0, 60).map(e => `${e.ts} ${e.method} ${e.path} -> ${e.upstream || '-'} ${e.status} ${e.outcome} ${e.ms}ms`).join('\n') : '';
+    const body = JSON.stringify({ systemInstruction: { parts: [{ text: SYS + snap }] }, contents: hist.slice(-10), generationConfig: { maxOutputTokens: 2048, temperature: 0.3 } });
     let last = 'request failed';
     for (const u of URLS(k)) {
       try { const r = await fetch(u, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
