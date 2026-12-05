@@ -300,8 +300,49 @@ class Sidecar:
         Path(self.log_path).write_text("")
         return web.json_response({"cleared": True})
 
+    async def ask_view(self, request):
+        """Proxy for the 'Ask Mini Envoy' assistant, so the API key stays on the server and never reaches the browser."""
+        key = gemini_key()
+        if not key:
+            return web.json_response({"error": "no GEMINI_API_KEY configured on the sidecar"}, status=503)
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"error": "invalid JSON"}, status=400)
+        payload = {"contents": body.get("contents", [])[-10:],
+                   "generationConfig": {"maxOutputTokens": 400, "temperature": 0.3}}
+        if body.get("system"):
+            payload["systemInstruction"] = {"parts": [{"text": str(body["system"])[:8000]}]}
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+        try:
+            async with ClientSession(timeout=ClientTimeout(total=30)) as s:
+                async with s.post(url, json=payload, headers={"x-goog-api-key": key}) as r:
+                    j = await r.json(content_type=None)
+        except (ClientError, asyncio.TimeoutError) as e:
+            return web.json_response({"error": f"AI service unreachable ({type(e).__name__})"}, status=502)
+        parts = (((j.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
+        text = "".join(p.get("text", "") for p in parts)
+        if not text:
+            return web.json_response({"error": (j.get("error") or {}).get("message", "no answer")}, status=502)
+        return web.json_response({"text": text})
+
     async def logs_page(self, request):
         return web.FileResponse(HERE / "ui" / "index.html")
+
+
+def gemini_key():
+    """Gemini key for the log view's assistant: GEMINI_API_KEY env var, else a line in .env. Never committed (.env is gitignored)."""
+    k = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not k:
+        env = HERE / ".env"
+        if env.exists():
+            for line in env.read_text().splitlines():
+                if line.strip().startswith("GEMINI_API_KEY="):
+                    k = line.split("=", 1)[1].strip().strip('"').strip("'")
+    return k
+
+
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
 
 
 @web.middleware
@@ -330,6 +371,7 @@ def build_app(sc, admin=True):
         r.add_post("/__sidecar/drain", sc.drain_view)
         r.add_post("/__sidecar/reset-sample", sc.reset_sample)
         r.add_post("/__sidecar/clear-log", sc.clear_log)
+        r.add_post("/__sidecar/ask", sc.ask_view)
     app.router.add_route("*", "/{tail:.*}", sc.handle)
     return app
 

@@ -64,3 +64,8 @@ Laptop width: `sample_data/log-view-laptop.png`. Phone width: `sample_data/log-v
 The log view in `ui/` is deployed as a static page: https://apexxx01.github.io/service-mesh-sidecar-proxy/
 
 There is no sidecar behind it, so it runs in demo mode on built-in sample data (the banner says so). Run the sidecar locally to see live data.
+
+## AI assistant ("Ask Mini Envoy")
+The log view has a small chat assistant that answers questions about the project.
+- **Running locally:** put your key in `.env` (copy `.env.example`, `.env` is gitignored) or export `GEMINI_API_KEY`, then start the sidecar. The page calls `POST /__sidecar/ask` and the sidecar talks to Gemini, so the key never reaches the browser and you are never asked for it.
+- **On GitHub Pages (static, demo mode):** there is no backend, so the assistant asks for a key once per tab and keeps it in that tab only. The key is never committed.

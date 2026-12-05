@@ -347,9 +347,23 @@ Facts: Python 3 + asyncio + aiohttp sidecar on :8001 in front of mock services P
   const URLS = k => [
     `https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-3.8-flash:generateContent?key=${encodeURIComponent(k)}`,
     `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${encodeURIComponent(k)}`];
+  // 1st choice: the sidecar's /ask endpoint, which holds the key server-side (no prompt). 2nd: a key typed into this tab.
+  async function viaBackend() {
+    if (typeof demo !== 'undefined' && demo) return null;
+    try {
+      const r = await fetch(API + '/ask', { method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ system: SYS, contents: hist.slice(-10) }) });
+      const j = await r.json();
+      if (r.ok && j.text) return j.text;
+      if (r.status !== 503) return 'Sorry, the AI service could not answer: ' + (j.error || 'HTTP ' + r.status);
+    } catch {}
+    return null;
+  }
   async function ask(q) {
-    let k = getKey(); if (!k) { setKey(); k = getKey(); } if (!k) return 'Set an API key with the 🔑 button first.';
     hist.push({ role: 'user', parts: [{ text: q }] });
+    const b = await viaBackend();
+    if (b) { if (!b.startsWith('Sorry')) hist.push({ role: 'model', parts: [{ text: b }] }); else hist.pop(); return b; }
+    let k = getKey(); if (!k) { setKey(); k = getKey(); } if (!k) { hist.pop(); return 'Set an API key with the 🔑 button first.'; }
     const body = JSON.stringify({ systemInstruction: { parts: [{ text: SYS }] }, contents: hist.slice(-10), generationConfig: { maxOutputTokens: 400, temperature: 0.3 } });
     let last = 'request failed';
     for (const u of URLS(k)) {
